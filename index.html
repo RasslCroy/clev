@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Клёв хищника</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<style>
+:root{color-scheme:light;--bg:#e8eeeb;--card:#fff;--ink:#12302b;--mut:#526b65;--acc:#0d6b5c;--hot:#b54a00}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0c1d1a;--card:#15302a;--ink:#e3f0ec;--mut:#9db8b1;--acc:#5fd0b8;--hot:#ffa35c}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,sans-serif;padding:env(safe-area-inset-top) 14px 30px}
+main{max-width:560px;margin:auto}h1{font-size:26px}
+button,select,input{font:inherit;padding:9px 12px;border-radius:8px;border:1px solid var(--acc);background:var(--card);color:var(--ink)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.on{background:var(--acc);color:var(--bg)}
+section{background:var(--card);border-radius:12px;padding:12px;margin:10px 0}
+.score{float:right;font-size:28px;font-weight:700;color:var(--acc)}
+.good{color:var(--hot)}small{color:var(--mut)}
+#map{height:260px;border-radius:12px}
+input{width:90px}
+</style></head><body><main>
+<h1>Клёв хищника</h1>
+<div class="row">
+<button id="geo">Где я</button>
+<select id="reg">
+<option value="m">Минская, Гродненская, Могилёвская</option>
+<option value="b">Брестская, Гомельская</option>
+<option value="v">Витебская</option>
+</select>
+<label>Вода °C <input id="wt" type="number" step="0.5" placeholder="авто"></label>
+</div>
+<div id="info"><small>Загружаю прогноз…</small></div>
+<div class="row" id="days"></div>
+<div id="out"></div>
+<h2>Мои места</h2>
+<p><small>Коснитесь карты, чтобы получить прогноз для этой точки.</small></p>
+<div id="map"></div>
+<div class="row"><button id="save">Сохранить эту точку</button></div>
+<div class="row" id="places"></div>
+<p><small>Оценка построена на опыте рыболовов и не гарантирует улов. Запреты и размеры: Правила по состоянию на 2026 год, перед рыбалкой проверьте изменения. С 1 октября по 15 апреля нельзя ловить на зимовальных ямах. Норма: 5 кг в сутки (плюс одна рыба, с которой улов превысил норму). Перед выходом на лёд проверьте его толщину.</small></p>
+</main><script>
+const $=id=>document.getElementById(id);
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}};
+const store=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+let pos=load('pos',[53.9,27.56]),places=load('places',[]),data,day=0;
+
+// t: комфортная вода; m: сезон по месяцам (янв..дек)
+const FISH=[
+ {n:'Щука',size:'не меньше 40 см',t:[6,18],m:[0,0,.5,1,1,0,-1,-.5,1,2,1.5,.5],
+  dawn:2,dusk:1.5,day:.5,night:-2,cloud:1,wind:[2,6],tip:'Трава, коряги, границы зарослей. Воблер, колебалка, крупный силикон.',ice:'Жерлицы с живцом у травы и свалов.'},
+ {n:'Окунь',size:'без минимального размера',t:[10,21],m:[0,0,.5,.5,1,1,.5,1,1.5,1,.5,0],
+  dawn:1.5,dusk:1.5,day:1,night:-3,cloud:0,wind:[1,5],tip:'Бровки, камни, коряги, стаи мальков. Вертушка, микроджиг.',ice:'Мормышка, балансир, малая блесна.'},
+ {n:'Судак',size:'не меньше 40 см',t:[10,22],m:[0,0,0,0,0,1.5,.5,1,1.5,1.5,.5,0],
+  dawn:1.5,dusk:2.5,day:-1,night:1,cloud:.5,wind:[2,7],tip:'Глубокие бровки, твёрдое дно, русло. Джиг, глубокий воблер.',ice:'Балансир и блесна на глубине, лучше в сумерках.'}];
+
+function banned(i,d){
+ const md=(d.getMonth()+1)*100+d.getDate(),r=$('reg').value;
+ if(i==0)return r=='v'?md>=309&&md<=423:md>=301&&md<=415;
+ return i==2&&md>=415&&md<=530;
+}
+function spring(d){
+ const md=(d.getMonth()+1)*100+d.getDate(),[a,b]={b:[320,518],m:[401,530],v:[410,608]}[$('reg').value];
+ return md>=a&&md<=b;
+}
+const moon=d=>(((d-Date.UTC(2000,0,6,18,14))/864e5)%29.53059+29.53059)%29.53059/29.53059;
+
+function water(i){
+ if($('wt').value!=='')return +$('wt').value;
+ const a=data.hourly.temperature_2m.slice(Math.max(0,i-120),i+1);
+ return Math.max(.5,a.reduce((s,x)=>s+x,0)/a.length);
+}
+function score(f,i){
+ const h=data.hourly,d=new Date(h.time[i]),di=data.daily.time.indexOf(h.time[i].slice(0,10));
+ const rise=new Date(data.daily.sunrise[di]),set=new Date(data.daily.sunset[di]);
+ const w=water(i),ice=w<=1&&[11,0,1,2].includes(d.getMonth());
+ let s=4.5+f.m[d.getMonth()];
+ const near=x=>Math.abs(d-x)<=54e5;
+ s+=near(rise)?f.dawn:near(set)?f.dusk:d>rise&&d<set?f.day:f.night;
+ if(!ice){
+  s+=w>=f.t[0]&&w<=f.t[1]?1:-1;
+  const v=h.wind_speed_10m[i];
+  s+=v>=f.wind[0]&&v<=f.wind[1]?.5:v>9?-1.5:0;
+ }
+ const dp=h.surface_pressure[i]-h.surface_pressure[Math.max(0,i-24)];
+ s+=Math.abs(dp)<3?.5:dp<-8||dp>8?-1.5:dp<0?.3:-.5;
+ const r=h.precipitation[i];s+=r>3?-1.5:r>0&&r<=1?.3:0;
+ if(h.cloud_cover[i]>60)s+=f.cloud;
+ const p=moon(d);s+=Math.min(p,1-p,Math.abs(p-.5))<.07?.3:0;
+ return Math.min(10,Math.max(1,s));
+}
+function render(){
+ if(!data)return;
+ const h=data.hourly,dates=data.daily.time.slice(-3),date=dates[day];
+ $('days').innerHTML=dates.map((x,i)=>`<button class="${i==day?'on':''}" data-d="${i}">${new Date(x+'T12:00').toLocaleDateString('ru',{weekday:'short',day:'numeric',month:'short'})}</button>`).join('');
+ const di=data.daily.time.indexOf(date),rise=new Date(data.daily.sunrise[di]),set=new Date(data.daily.sunset[di]);
+ // только разрешённое светлое время: час до восхода — час после заката
+ const idx=h.time.map((t,i)=>i).filter(i=>{const d=new Date(h.time[i]);return h.time[i].startsWith(date)&&d>=rise-36e5&&d<=+set+36e5});
+ const noon=h.time.indexOf(date+'T12:00'),p=moon(new Date(date+'T12:00'));
+ const w=water(noon);
+ $('info').innerHTML=`<section>Воздух ${Math.round(h.temperature_2m[noon])} °C, вода ≈ ${w.toFixed(1)} °C<br>Ветер ${h.wind_speed_10m[noon].toFixed(1)} м/с, давление ${Math.round(h.surface_pressure[noon]*.750062)} мм<br><small>Данные на 12:00. Луна: ${p<.07||p>.93?'новолуние':Math.abs(p-.5)<.07?'полнолуние':p<.5?'растущая':'убывающая'}. Восход ${data.daily.sunrise[di].slice(11)}, закат ${data.daily.sunset[di].slice(11)}</small>${spring(new Date(date+'T12:00'))?'<p class="good">Весенний нерестовый запрет: только с берега, одна снасть, без лодки.</p>':''}</section>`;
+ $('out').innerHTML=FISH.map((f,k)=>{
+  if(banned(k,new Date(date+'T12:00')))return`<section><b>${f.n}</b><p class="good">Нерестовый запрет. Пойманную рыбу отпустите.</p></section>`;
+  const top=idx.map(i=>({i,s:score(f,i)})).sort((a,b)=>b.s-a.s),best=Math.round(top[0].s);
+  const hours=top.slice(0,3).sort((a,b)=>a.i-b.i).map(x=>h.time[x.i].slice(11)+' ('+Math.round(x.s)+')').join(', ');
+  return`<section><span class="score">${best}/10</span><b>${f.n}</b>${best>=8?' <b class="good">Хороший клёв</b>':''}<br>Лучшие часы: ${hours}<br><small>${w<=1&&[11,0,1,2].includes(+date.slice(5,7)-1)?f.ice:f.tip} Размер: ${f.size}.</small></section>`}).join('');
+}
+async function fetchData(){
+ $('info').innerHTML='<small>Загружаю прогноз…</small>';$('out').innerHTML='';data=null;
+ try{
+  const r=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${pos[0]}&longitude=${pos[1]}&hourly=temperature_2m,surface_pressure,wind_speed_10m,precipitation,cloud_cover&daily=sunrise,sunset&wind_speed_unit=ms&timezone=auto&past_days=5&forecast_days=3`);
+  if(!r.ok)throw 0;
+  data=await r.json();render();
+ }catch(e){$('info').innerHTML='<section>Не удалось загрузить погоду. Проверьте интернет и нажмите «Где я».</section>'}
+}
+let map,mark;
+if(window.L){
+ map=L.map('map').setView(pos,9);
+ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);
+ mark=L.circleMarker(pos,{radius:9}).addTo(map);
+ map.on('click',e=>go([e.latlng.lat,e.latlng.lng]));
+}
+function go(p){pos=p;store('pos',p);if(map){mark.setLatLng(p);map.panTo(p)}fetchData()}
+function list(){
+ $('places').innerHTML='';
+ places.forEach((x,i)=>{
+  const b=document.createElement('button');b.textContent=x.n;b.onclick=()=>go(x.p);
+  const del=document.createElement('button');del.textContent='✕';del.setAttribute('aria-label','Удалить '+x.n);
+  del.onclick=()=>{places.splice(i,1);store('places',places);list()};
+  $('places').append(b,del);
+ });
+}
+$('geo').onclick=()=>navigator.geolocation.getCurrentPosition(p=>go([p.coords.latitude,p.coords.longitude]),()=>alert('Нет доступа к геопозиции. Разрешите его в настройках или выберите точку на карте.'));
+$('save').onclick=()=>{const n=prompt('Название места');if(n){places.push({n,p:pos});store('places',places);list()}};
+$('days').onclick=e=>{if(e.target.dataset.d){day=+e.target.dataset.d;render()}};
+$('reg').value=load('reg','m');
+$('reg').onchange=()=>{store('reg',$('reg').value);render()};
+$('wt').oninput=render;
+list();fetchData();
+</script></body></html>
